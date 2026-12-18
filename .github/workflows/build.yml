@@ -105,9 +105,10 @@ jobs:
       - name: ksu-src-patches
         run: |
           set -ex
-          git -C KernelSU apply -p1 --whitespace=nowarn --verbose "$PWD/susfs/ksu-boot-crown.patch"
-          git -C KernelSU apply -p1 --whitespace=nowarn --verbose "$PWD/susfs/ksu-selinux-status.patch"
-          git -C KernelSU apply -p1 --whitespace=nowarn --verbose "$PWD/susfs/ksu-diag.patch"
+          # KernelSU is a plain copy (no own .git): git apply would interpret paths relative to the outer repo -> use GNU patch
+          patch -p1 -d KernelSU --forward --batch --no-backup-if-mismatch < "$PWD/susfs/ksu-boot-crown.patch"
+          patch -p1 -d KernelSU --forward --batch --no-backup-if-mismatch < "$PWD/susfs/ksu-selinux-status.patch"
+          patch -p1 -d KernelSU --forward --batch --no-backup-if-mismatch < "$PWD/susfs/ksu-diag.patch"
           grep -q 'ksu_boot_crown_work' KernelSU/kernel/core/boot.c
           grep -q 'KSU_IOCTL_DIAG' KernelSU/kernel/supercall/dispatch.c
 
