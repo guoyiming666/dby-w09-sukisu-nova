@@ -238,6 +238,12 @@ int ksu_handle_faccessat_inline(const char __user **filename_user)
 	if (!ksu_su_compat_active())
 		return 0;
 
+	/* Only granted identities get the virtual su path. Other apps must see
+	 * the real VFS namespace so SUSFS SUS_PATH can hide /system/bin/su.
+	 */
+	if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))
+		return 0;
+
 	if (!filename_user || !ksu_inline_user_is_su(*filename_user))
 		return 0;
 
@@ -249,6 +255,12 @@ int ksu_handle_faccessat_inline(const char __user **filename_user)
 int ksu_handle_stat_inline(const char __user **filename_user)
 {
 	if (!ksu_su_compat_active())
+		return 0;
+
+	/* Do not turn stat("/system/bin/su") into a successful lookup of sh
+	 * for apps which were not granted root access.
+	 */
+	if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))
 		return 0;
 
 	if (!filename_user || !ksu_inline_user_is_su(*filename_user))
