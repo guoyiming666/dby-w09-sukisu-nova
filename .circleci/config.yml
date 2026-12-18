@@ -1,0 +1,171 @@
+version: 2.1
+
+jobs:
+  build:
+    docker:
+      - image: cimg/base:2024.01
+    resource_class: xlarge
+    steps:
+      - checkout
+      - run:
+          name: setup-env
+          command: |
+            echo 'export GITHUB_WORKSPACE="$CIRCLE_WORKING_DIRECTORY"' >> "$BASH_ENV"
+            echo "workspace=$CIRCLE_WORKING_DIRECTORY HOME=$HOME NC=$(nproc)"
+      - run:
+          name: deps
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev git curl xz-utils zip unzip python3 binutils-aarch64-linux-gnu
+      - run:
+          name: clang-11.1.0
+          command: |
+            set -eux
+            cd "$HOME"
+            curl -fL --retry 3 -o llvm.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-11.1.0/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-20.10.tar.xz
+            mkdir -p llvm && tar -xf llvm.tar.xz -C llvm --strip-components=1
+            echo 'export CLANG_DIR="$HOME/llvm"' >> "$BASH_ENV"
+      - run:
+          name: kernel-src
+          command: |
+            set -eux
+            git clone https://github.com/yunsmall/dby-w09-4.0.git ksrc
+            git -C ksrc checkout eb8c37cfb11fbcd220c285dc0b62ac9affff0e23
+            ln -sfn drivers/qca-wifi-host-cmn ksrc/qca-cmn
+      - run:
+          name: huawei-baseline-patches
+          command: |
+            for p in kernel/patches/*.patch; do
+              echo "===== $(basename "$p") ====="
+              case "$(basename "$p")" in
+                0007-*)
+                  if grep -q '__rticdata' ksrc/security/selinux/hooks.c; then patch -p1 -d ksrc --forward --batch < "$p"; else echo skip 0007; fi ;;
+                *) patch -p1 -d ksrc --forward --batch < "$p" || echo "!! $(basename "$p") had unapplied hunks" ;;
+              esac
+            done
+            find ksrc -name '*.rej' -o -name '*.orig' | head -20 || true
+      - run:
+          name: install-nova-src
+          command: |
+            set -eux
+            cp -r nova-src KernelSU
+            # contents API stored the git symlink kernel/include/uapi as a text file; restore it
+            rm -f KernelSU/kernel/include/uapi && ln -s ../../uapi KernelSU/kernel/include/uapi
+            test -f KernelSU/kernel/include/uapi/app_profile.h || { echo 'uapi symlink broken'; ls -l KernelSU/kernel/include/; exit 1; }
+            KINC=KernelSU/kernel/kernel_includes.h
+            if [ -f "$KINC" ]; then
+              sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$KINC"
+              sed -i 's|^#include <linux/hex.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)\n#include <linux/hex.h>\n#endif|' "$KINC"
+              if ! grep -q 'KSU_COMPAT_NOFAULT_STRNCPY' "$KINC"; then
+                printf '\n/* ---- 4.19 non-GKI compatibility shims (added at build time) ---- */\n' >> "$KINC"
+                printf '#if !defined(KSU_HAS_STRNCPY_FROM_USER_NOFAULT)\n' >> "$KINC"
+                printf 'static inline long ksu_compat_nofault_strncpy(void *dst, const void __user *src, long count)\n{\n\treturn strncpy_from_user(dst, src, count);\n}\n' >> "$KINC"
+                printf '#define strncpy_from_user_nofault ksu_compat_nofault_strncpy\n#endif\n#define KSU_COMPAT_NOFAULT_STRNCPY 1\n' >> "$KINC"
+              fi
+            else
+              echo "no kernel_includes.h in this nova-src snapshot (unity-build layout); skip shims"
+            fi
+            if [ -f KernelSU/kernel/extension/kpm/kpm.c ]; then
+              sed -i 's|if (!access_ok(u64_to_user_ptr(cmd.result_code), sizeof(result))) return -EFAULT;|if (!access_ok(VERIFY_WRITE, u64_to_user_ptr(cmd.result_code), sizeof(result))) return -EFAULT;|' KernelSU/kernel/extension/kpm/kpm.c
+            fi
+            ln -sfn "$PWD/KernelSU/kernel" ksrc/drivers/kernelsu
+            grep -q 'kernelsu' ksrc/drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> ksrc/drivers/Makefile
+            grep -q 'drivers/kernelsu/Kconfig' ksrc/drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' ksrc/drivers/Kconfig
+      - run:
+          name: ksu-inline-hooks
+          command: |
+            set -eux
+            patch -p1 -d ksrc --forward --batch < susfs/ksu-reboot-hook.patch
+            patch -p1 -d ksrc --forward --batch < susfs/ksu-setresuid-hook.patch
+            patch -p1 -d ksrc --forward --batch < susfs/ksu-execve-hook.patch
+            grep -n 'ksu_handle_sys_reboot' ksrc/kernel/reboot.c
+            grep -n 'ksu_handle_setresuid' ksrc/kernel/sys.c
+            grep -n 'ksu_handle_execveat' ksrc/fs/exec.c
+      - run:
+          name: susfs-2.4.0
+          command: |
+            set -uxo pipefail
+            cd ksrc
+            rc=0
+            patch -p1 --forward --batch --no-backup-if-mismatch --fuzz=2 < "$GITHUB_WORKSPACE/susfs/susfs_patch_to_4.19.patch" 2>&1 | tee ../susfs-apply.log || rc=$?
+            echo "susfs patch rc=$rc"
+            for f in fs/namespace.c.rej fs/notify/fdinfo.c.rej fs/proc/task_mmu.c.rej fs/super.c.rej kernel/kallsyms.c.rej; do if [ -f "$f" ]; then echo "=====REJECT $f ====="; cat "$f"; fi; done
+            echo "===== applying huawei fixups ====="
+            patch -p1 --forward --batch --no-backup-if-mismatch --fuzz=2 < "$GITHUB_WORKSPACE/susfs/susfs_huawei_fixups.patch"
+            grep -m2 'SUSFS_VERSION\|SUSFS_VARIANT' include/linux/susfs.h
+            grep -n 'susfs.o' fs/Makefile
+            test -f fs/susfs.c
+            grep -q 'susfs_alloc_non_unshare_ksu_vfsmnt' fs/namespace.c
+            grep -q 'bypass_orig_flow' fs/proc/task_mmu.c
+            grep -q 'susfs_is_current_ksu_domain' fs/super.c
+            grep -q 'susfs_def.h' kernel/kallsyms.c
+            echo "susfs + huawei fixups applied"
+      - run:
+          name: ksu-src-patches
+          command: |
+            set -ex
+            # KernelSU is a plain copy (no own .git): git apply would interpret paths relative to the outer repo -> use GNU patch
+            patch -p1 -d KernelSU --forward --batch --no-backup-if-mismatch < "$PWD/susfs/ksu-boot-crown.patch"
+            patch -p1 -d KernelSU --forward --batch --no-backup-if-mismatch < "$PWD/susfs/ksu-selinux-status.patch"
+            patch -p1 -d KernelSU --forward --batch --no-backup-if-mismatch < "$PWD/susfs/ksu-diag.patch"
+            grep -q 'ksu_boot_crown_work' KernelSU/kernel/core/boot.c
+            grep -q 'KSU_IOCTL_DIAG' KernelSU/kernel/supercall/dispatch.c
+      - run:
+          name: configure
+          command: |
+            set -eux
+            cp kernel/defconfig ksrc/.config
+            cd ksrc
+            export PATH="$CLANG_DIR/bin:$PATH"
+            scripts/config --file .config -d IKCONFIG -d IKCONFIG_PROC
+            scripts/config --file .config -e KSU -e KPM -d KSU_DEBUG -e KSU_LSM_SECURITY_HOOKS -e KSU_FEATURE_ADBROOT -d KSU_TAMPER_SYSCALL_TABLE -d KSU_HACK_ARM64_BRANCH_LINK -e KPROBES
+            scripts/config --file .config -e KSU_SUSFS -e KSU_SUSFS_INLINE_HOOK -e KSU_SUSFS_SUS_PATH -e KSU_SUSFS_SUS_MOUNT -e KSU_SUSFS_SUS_KSTAT -e KSU_SUSFS_SPOOF_UNAME -e KSU_SUSFS_ENABLE_LOG -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG -e KSU_SUSFS_OPEN_REDIRECT -e KSU_SUSFS_SUS_MAP -e KSU_SUSFS_PRIORITY_UID_FILTER
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" olddefconfig
+            grep -E '^CONFIG_KSU|^# CONFIG_KSU|^CONFIG_KPM|^# CONFIG_KPM|^CONFIG_KSU_SUSFS|^CONFIG_KPROBES=|^CONFIG_THREAD_INFO_IN_TASK|^CONFIG_KALLSYMS_ALL|^CONFIG_SECURITY_SELINUX=|^CONFIG_SECCOMP=' .config || true
+            grep -q '^CONFIG_KSU=y$' .config
+            grep -q '^CONFIG_KSU_SUSFS=y$' .config
+            grep -q '^CONFIG_KSU_SUSFS_INLINE_HOOK=y$' .config
+            grep -q '^CONFIG_KPM=y$' .config && echo KPM_ON || echo KPM_OFF
+      - run:
+          name: build
+          command: |
+            set -o pipefail
+            cd ksrc
+            export PATH="$CLANG_DIR/bin:$PATH"
+            export KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-unused-but-set-variable"
+            export KBUILD_BUILD_USER=HarmonyOS KBUILD_BUILD_HOST=localhost
+            export TZ=Asia/Shanghai
+            export KBUILD_BUILD_TIMESTAMP='2024-08-30 08:34:06 +0800'
+            python3 - <<'PY'
+            import re
+            p='scripts/mkcompile_h'; s=open(p).read()
+            s,n1=re.subn(r'  CC_VERSION=.*\n','  CC_VERSION="clang version 10.0.7 for Android NDK"\n',s,count=1)
+            s,n2=re.subn(r'  LD_VERSION=\$\(\$LD -v.*?\)\n','  LD_VERSION="GNU ld (binutils-2.27-bd24d23f) 2.27.0.20170315"\n',s,count=1,flags=re.S)
+            assert n1==1 and n2==1; open(p,'w').write(s)
+            PY
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- LD=aarch64-linux-gnu-ld AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump STRIP=aarch64-linux-gnu-strip HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" -j"$(nproc)" Image.gz 2>&1 | tee build.log
+            ls -l arch/arm64/boot/Image arch/arm64/boot/Image.gz
+            strings arch/arm64/boot/Image | grep -m1 'Linux version'
+      - run:
+          name: collect
+          when: always
+          command: |
+            cp -f ksrc/.config kernel-final.config || true
+            cp -f ksrc/include/generated/compile.h compile.h || true
+            grep -E '^-- ' ksrc/build.log | head -30 || true
+            grep -nE 'error:|Error [0-9]' ksrc/build.log | head -40 || true
+            sha256sum ksrc/arch/arm64/boot/Image.gz || true
+      - store_artifacts:
+          path: ksrc/arch/arm64/boot/Image.gz
+      - store_artifacts:
+          path: ksrc/arch/arm64/boot/Image
+      - store_artifacts:
+          path: ksrc/.config
+      - store_artifacts:
+          path: kernel-final.config
+      - store_artifacts:
+          path: compile.h
+      - store_artifacts:
+          path: ksrc/build.log
+      - store_artifacts:
+          path: susfs-apply.log
