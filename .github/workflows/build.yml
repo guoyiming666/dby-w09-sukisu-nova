@@ -91,10 +91,16 @@ jobs:
           patch -p1 --forward --batch --no-backup-if-mismatch --fuzz=2 < "$GITHUB_WORKSPACE/susfs/susfs_patch_to_4.19.patch" 2>&1 | tee ../susfs-apply.log || rc=$?
           echo "susfs patch rc=$rc"
           for f in fs/namespace.c.rej fs/notify/fdinfo.c.rej fs/proc/task_mmu.c.rej fs/super.c.rej kernel/kallsyms.c.rej; do if [ -f "$f" ]; then echo "=====REJECT $f ====="; cat "$f"; fi; done
+          echo "===== applying huawei fixups ====="
+          patch -p1 --forward --batch --no-backup-if-mismatch --fuzz=2 < "$GITHUB_WORKSPACE/susfs/susfs_huawei_fixups.patch"
           grep -m2 'SUSFS_VERSION\|SUSFS_VARIANT' include/linux/susfs.h
           grep -n 'susfs.o' fs/Makefile
           test -f fs/susfs.c
-          exit $rc
+          grep -q 'susfs_alloc_non_unshare_ksu_vfsmnt' fs/namespace.c
+          grep -q 'bypass_orig_flow' fs/proc/task_mmu.c
+          grep -q 'susfs_is_current_ksu_domain' fs/super.c
+          grep -q 'susfs_def.h' kernel/kallsyms.c
+          echo "susfs + huawei fixups applied"
 
       - name: ksu-src-patches
         run: |
