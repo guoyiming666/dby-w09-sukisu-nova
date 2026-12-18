@@ -53,6 +53,9 @@ jobs:
         run: |
           set -eux
           cp -r nova-src KernelSU
+          # contents API stored the git symlink kernel/include/uapi as a text file; restore it
+          rm -f KernelSU/kernel/include/uapi && ln -s ../../uapi KernelSU/kernel/include/uapi
+          test -f KernelSU/kernel/include/uapi/app_profile.h || { echo 'uapi symlink broken'; ls -l KernelSU/kernel/include/; exit 1; }
           KINC=KernelSU/kernel/kernel_includes.h
           if [ -f "$KINC" ]; then
             sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$KINC"
