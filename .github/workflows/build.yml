@@ -54,13 +54,17 @@ jobs:
           set -eux
           cp -r nova-src KernelSU
           KINC=KernelSU/kernel/kernel_includes.h
-          sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$KINC"
-          sed -i 's|^#include <linux/hex.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)\n#include <linux/hex.h>\n#endif|' "$KINC"
-          if ! grep -q 'KSU_COMPAT_NOFAULT_STRNCPY' "$KINC"; then
-            printf '\n/* ---- 4.19 non-GKI compatibility shims (added at build time) ---- */\n' >> "$KINC"
-            printf '#if !defined(KSU_HAS_STRNCPY_FROM_USER_NOFAULT)\n' >> "$KINC"
-            printf 'static inline long ksu_compat_nofault_strncpy(void *dst, const void __user *src, long count)\n{\n\treturn strncpy_from_user(dst, src, count);\n}\n' >> "$KINC"
-            printf '#define strncpy_from_user_nofault ksu_compat_nofault_strncpy\n#endif\n#define KSU_COMPAT_NOFAULT_STRNCPY 1\n' >> "$KINC"
+          if [ -f "$KINC" ]; then
+            sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$KINC"
+            sed -i 's|^#include <linux/hex.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)\n#include <linux/hex.h>\n#endif|' "$KINC"
+            if ! grep -q 'KSU_COMPAT_NOFAULT_STRNCPY' "$KINC"; then
+              printf '\n/* ---- 4.19 non-GKI compatibility shims (added at build time) ---- */\n' >> "$KINC"
+              printf '#if !defined(KSU_HAS_STRNCPY_FROM_USER_NOFAULT)\n' >> "$KINC"
+              printf 'static inline long ksu_compat_nofault_strncpy(void *dst, const void __user *src, long count)\n{\n\treturn strncpy_from_user(dst, src, count);\n}\n' >> "$KINC"
+              printf '#define strncpy_from_user_nofault ksu_compat_nofault_strncpy\n#endif\n#define KSU_COMPAT_NOFAULT_STRNCPY 1\n' >> "$KINC"
+            fi
+          else
+            echo "no kernel_includes.h in this nova-src snapshot (unity-build layout); skip shims"
           fi
           if [ -f KernelSU/kernel/extension/kpm/kpm.c ]; then
             sed -i 's|if (!access_ok(u64_to_user_ptr(cmd.result_code), sizeof(result))) return -EFAULT;|if (!access_ok(VERIFY_WRITE, u64_to_user_ptr(cmd.result_code), sizeof(result))) return -EFAULT;|' KernelSU/kernel/extension/kpm/kpm.c
