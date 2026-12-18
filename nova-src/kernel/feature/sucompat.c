@@ -210,6 +210,55 @@ int ksu_handle_stat(int *dfd, struct filename **filename_ptr, int *flags)
 	return 0;
 }
 
+/*
+ * Inline VFS hooks for builds which use the SUSFS inline patch but do not
+ * use KernelSU's syscall-table/branch-link backends.  The VFS entry points
+ * (do_faccessat, vfs_statx) still have the userspace path pointer at hand, so
+ * these helpers rewrite the pointer itself.  This makes PATH lookup see the
+ * virtual /system/bin/su; execve/execveat is then redirected to ksud by
+ * ksu_handle_execveat().  Called from fs/open.c and fs/stat.c.
+ */
+static noinline bool ksu_inline_user_is_su(const char __user *filename_user)
+{
+	char buf[sizeof(SU_PATH) + 1] = { 0 };
+	long n;
+
+	if (!filename_user || IS_ERR(filename_user))
+		return false;
+
+	n = strncpy_from_user(buf, filename_user, sizeof(SU_PATH));
+	if (n < 0 || n != sizeof(SU_PATH) - 1)
+		return false;
+
+	return !strcmp(buf, su_path);
+}
+
+int ksu_handle_faccessat_inline(const char __user **filename_user)
+{
+	if (!ksu_su_compat_active())
+		return 0;
+
+	if (!filename_user || !ksu_inline_user_is_su(*filename_user))
+		return 0;
+
+	pr_info("su_compat: inline faccessat su->sh!\n");
+	*filename_user = sh_user_path();
+	return 0;
+}
+
+int ksu_handle_stat_inline(const char __user **filename_user)
+{
+	if (!ksu_su_compat_active())
+		return 0;
+
+	if (!filename_user || !ksu_inline_user_is_su(*filename_user))
+		return 0;
+
+	pr_info("su_compat: inline statx su->sh!\n");
+	*filename_user = sh_user_path();
+	return 0;
+}
+
 #else /* LINUX_VERSION_CODE < KERNEL_VERSION(3, 14, 0) */
 
 /*
