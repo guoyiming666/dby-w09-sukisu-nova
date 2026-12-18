@@ -1983,7 +1983,7 @@ new file mode 100644
 index 0000000..baba2a2
 --- /dev/null
 +++ b/fs/susfs.c
-@@ -0,0 +1,2704 @@
+@@ -0,0 +1,2714 @@
 +#include <linux/version.h>
 +#include <linux/cred.h>
 +#include <linux/fs.h>
@@ -4666,23 +4666,33 @@ index 0000000..baba2a2
 +	}
 +}
 +
-+/* Re-mark registered dynamic paths. The old implementation prepared this work
-+ * but never queued it; procfs/sysfs rules were therefore lost after eviction. */
-+static struct delayed_work susfs_extra_works;
++/* Keep the exported work_struct used by KernelSU's setresuid hook. Kicks from
++ * that hook only wake the single periodic refresh work item, so two workers
++ * never traverse the dynamic-path list concurrently. */
++struct work_struct susfs_extra_works;
++static struct delayed_work susfs_loop_refresh_work;
 +static void susfs_run_extra_works(struct work_struct *work) {
++	if (ksu_cred)
++		schedule_delayed_work(&susfs_loop_refresh_work, 0);
++}
++/* Re-mark registered dynamic paths. The old loop was never queued, so procfs
++ * and sysfs rules were lost after inode eviction. Retry absent paths and pin
++ * successful lookups so their mappings retain the SUS_PATH bit. */
++static void susfs_run_loop_refresh(struct work_struct *work) {
 +	if (ksu_cred) {
 +#ifdef CONFIG_KSU_SUSFS_SUS_PATH
 +		susfs_run_sus_path_loop();
 +#endif
 +	}
-+	schedule_delayed_work(&susfs_extra_works, msecs_to_jiffies(1000));
++	schedule_delayed_work(&susfs_loop_refresh_work, msecs_to_jiffies(1000));
 +}
 +
 +/* susfs_init */
 +void susfs_init(void) {\
 +	SUSFS_LOGI("Initializing susfs_extra_works\n");
-+	INIT_DELAYED_WORK(&susfs_extra_works, susfs_run_extra_works);
-+	schedule_delayed_work(&susfs_extra_works, msecs_to_jiffies(1000));
++	INIT_WORK(&susfs_extra_works, susfs_run_extra_works);
++	INIT_DELAYED_WORK(&susfs_loop_refresh_work, susfs_run_loop_refresh);
++	schedule_delayed_work(&susfs_loop_refresh_work, msecs_to_jiffies(1000));
 +	SUSFS_LOGI("susfs is initialized! version: " SUSFS_VERSION " \n");
 +}
 +/* No module exit is needed becuase it should never be a loadable kernel module */
