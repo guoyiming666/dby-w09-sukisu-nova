@@ -78,7 +78,7 @@ index 48caa08..6c807d1 100644
  #endif
  
  	ksu_lsm_hook_init();
-+	proc_create("ksu_probe", 0444, NULL, &ksu_probe_fops);
++	/* ksu_probe is not registered in production: it exposed manager UID. */
 +	schedule_delayed_work(&ksu_boot_crown_work, 12 * HZ);
  	return 0;
  }

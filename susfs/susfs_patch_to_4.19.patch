@@ -5198,7 +5198,7 @@ index dfbdb3f..043a3cf 100644
  
  /*
   * These will be re-linked against their real values
-@@ -656,8 +659,36 @@ static int s_show(struct seq_file *m, void *p)
+@@ -656,8 +659,45 @@ static int s_show(struct seq_file *m, void *p)
  		seq_printf(m, "%px %c %s\t[%s]\n", value,
  			   type, iter->name, iter->module_name);
  	} else
@@ -5224,7 +5224,16 @@ index dfbdb3f..043a3cf 100644
 +			susfs_starts_with(iter->name, "handle_sepolicy") ||
 +			susfs_starts_with(iter->name, "getenforce") ||
 +			susfs_starts_with(iter->name, "setenforce") ||
-+			susfs_starts_with(iter->name, "is_zygote"))
++			susfs_starts_with(iter->name, "is_zygote") ||
++			susfs_starts_with(iter->name, "setup_ksu") ||
++			susfs_starts_with(iter->name, "is_task_ksu") ||
++			susfs_starts_with(iter->name, "anon_ksu") ||
++			susfs_starts_with(iter->name, "avc_ksu") ||
++			susfs_starts_with(iter->name, "ksuver") ||
++			susfs_starts_with(iter->name, "ksuflags") ||
++			susfs_starts_with(iter->name, "__initcall_kernelsu") ||
++			susfs_starts_with(iter->name, "su_compat") ||
++			susfs_starts_with(iter->name, "sucompat"))
 +		{
 +			return 0;
 +		}
